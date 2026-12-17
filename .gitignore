@@ -1,0 +1,26 @@
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+**/*credentials*
+**/*secret*
+**/*token*
+**/*password*
+**/*.pem
+**/*.key
+
+# Production/internal data
+**/backups/
+**/raw/
+**/qc/
+**/chrome-profile/
+**/node_modules/
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+
+# Logs and temporary files
+**/*.log
+**/.DS_Store
+**/Thumbs.db
+**/audit/

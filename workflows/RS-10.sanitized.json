@@ -1,0 +1,800 @@
+{
+  "id": "SANITIZED_WORKFLOW_ID",
+  "name": "RS · 10 Review intake and analysis",
+  "description": null,
+  "active": false,
+  "activeVersionId": "SANITIZED",
+  "createdAt": "2026-11-06T17:50:21.461Z",
+  "updatedAt": "2026-11-27T16:51:16.748Z",
+  "isArchived": false,
+  "versionId": "SANITIZED",
+  "versionCounter": 76,
+  "sourceWorkflowId": "SANITIZED",
+  "triggerCount": 2,
+  "nodes": [
+    {
+      "id": "rs10-schedule",
+      "name": "Every 30 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -128,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rs10-settings",
+      "name": "RS · 10 Settings",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 3,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        112,
+        0
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "getAll",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "muvohyxhfwuv5bv",
+        "returnAll": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "rs10-reviews-all",
+      "name": "RS · 10 All reviews",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 3,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        544,
+        0
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "getAll",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mrmyvkcrnwtiv9t",
+        "limit": 100,
+        "options": {}
+      }
+    },
+    {
+      "id": "rs10-code",
+      "name": "RS · 10 Validation and burst",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// RS · 10 — проверка входа + детектор всплеска (шаги 2-3 схемы)\nconst CFG = $('RS · 10 Configuration').first().json.config;\nconst S = (k) => CFG[k];\nif (String(S('monitoring_enabled') || '').toLowerCase() !== 'true') return []; // выключатель\nconst reviews = $input.all().map(i => i.json);\nconst parseTs = (s) => s ? Date.parse(String(s).replace(' ', 'T') + 'Z') : NaN;\nconst rows = reviews.map(r => ({ ...r, _t: parseTs(r.posted_at) }));\nconst times = rows.map(r => r._t).filter(Number.isFinite);\nif (!times.length) return [];\n// демо-часы: момент прогона = время последнего отзыва в данных\nconst clock = Math.max(...times);\nconst hour = 3600 * 1000, day = 24 * hour;\nconst neg = (r) => r.rating !== null && r.rating !== undefined && Number(r.rating) <= 2;\nconst WINDOW = (Number(S('burst_window_hours')) || 24) * hour;\nconst MIN_COUNT = Number(S('burst_min_count')) || 5;\nconst MULT = Number(S('burst_multiplier')) || 3;\nconst in24 = rows.filter(r => neg(r) && Number.isFinite(r._t) && (clock - r._t) <= WINDOW);\nconst in24Ids = new Set(in24.map(r => String(r.review_id)));\nconst spanDays = Math.max(1, (clock - Math.min(...times)) / day);\nconst totalNeg = rows.filter(r => neg(r)).length;\nconst avgNegPerDay = totalNeg / spanDays;\nconst burst = in24.length >= MIN_COUNT || (avgNegPerDay > 0 && in24.length >= MULT * avgNegPerDay);\nconst INJ = /ignore\\s*(all\\s*)?previous|system\\s*prompt|you\\s*are\\s*now|classify\\s*(this|the)\\s*review|игнорируй|забудь\\s*инструкции|ты\\s*теперь/i;\nconst out = [];\nconst seen = new Set();\nfor (const r of rows) {\n  if (r.status !== 'new') continue;             // только new: done/needs_review/processing не вызывают модель повторно\n  if (seen.has(String(r.review_id))) continue; // дубль в пакете — пропускаем\n  seen.add(String(r.review_id));\n  if (typeof r.text !== 'string' || !r.text.trim()) continue; // пустой текст не идёт в модель\n  const text = String(r.text).slice(0, 2000).replace(/<<<|>>>/g, '');\n  const inj = INJ.test(r.text);\n  out.push({ json: {\n    // payload для RS · 90 + форма для NocoDB Update (v4): id + fields\n    review_id: r.review_id,\n    posted_at: r.posted_at,\n    author_name: r.author_name,\n    author_review_count: r.author_review_count,\n    rating: r.rating,\n    in_burst: in24Ids.has(String(r.review_id)),   // только негативы в окне\n    injection_flag: inj,\n    text_clean: text,\n    wave_samples: 'none',\n    id: r.Id,   // (was: Id) — ключ для NocoDB Update (v4)\n    fields: {\n      status: 'processing',\n      in_burst: String(in24Ids.has(String(r.review_id))),   // колонки строкового типа\n      injection_flag: String(inj)\n    }\n  }});\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "rs10-set-processing",
+      "name": "RS · 10 Set processing",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 4,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        976,
+        0
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "update",
+        "workspaceId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mrmyvkcrnwtiv9t",
+        "dataToSend": "autoMapInputData",
+        "id": "={{ $json.id }}"
+      }
+    },
+    {
+      "id": "rs10-manual",
+      "name": "Manual test trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -128,
+        224
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "rs-note-tf4QhH",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -48,
+        -352
+      ],
+      "parameters": {
+        "content": "## RS · 10 Review intake and analysis\nRuns every 30 minutes, manually, or through the judge-only webhook. Loads settings, customers and review context from local NocoDB.\n\n- Only reviews with status=new are sent to the model; other statuses never trigger a repeat call.\n- Code sanitises input, detects injection flags and computes the burst window before RS·90.\n- RS·90 returns a provisional analysis. Code adds mandatory signals, checks the customer list and recomputes final risk and type.\n- Known customers and disallowed complaints are protected. Model output cannot lower the final risk.\n- Results are written through middleware and each non-empty processing run creates a run_log entry.\n- Owner Telegram alerts are currently disabled. No reply or complaint is sent by this workflow.\n\nVerified demo outcomes: R044 likely_fake/80, R054 likely_genuine/10, R056 likely_fake/75.",
+        "height": 268,
+        "width": 956,
+        "color": 5
+      }
+    },
+    {
+      "id": "rs10-call90",
+      "name": "RS · 90 Model call",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "7yfEQ3TyvvKnzLg3",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "review_id": "={{ $json.review_id }}",
+            "posted_at": "={{ $json.posted_at }}",
+            "author_name": "={{ $json.author_name }}",
+            "author_review_count": "={{ $json.author_review_count }}",
+            "rating": "={{ $json.rating }}",
+            "in_burst": "={{ $json.in_burst }}",
+            "injection_flag": "={{ $json.injection_flag }}",
+            "text_clean": "={{ $json.text_clean }}",
+            "wave_samples": "={{ $json.wave_samples }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "review_id",
+              "displayName": "review_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "posted_at",
+              "displayName": "posted_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "author_name",
+              "displayName": "author_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "author_review_count",
+              "displayName": "author_review_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            },
+            {
+              "id": "rating",
+              "displayName": "rating",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            },
+            {
+              "id": "in_burst",
+              "displayName": "in_burst",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean",
+              "removed": false
+            },
+            {
+              "id": "injection_flag",
+              "displayName": "injection_flag",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "boolean",
+              "removed": false
+            },
+            {
+              "id": "text_clean",
+              "displayName": "text_clean",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "wave_samples",
+              "displayName": "wave_samples",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {}
+      }
+    },
+    {
+      "id": "rs10-red-cfg",
+      "name": "RS · 10 Configuration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// сводим таблицу настроек в один объект\nconst cfg = {};\nfor (const r of $input.all().map(i => i.json)) { if (r.key) cfg[r.key] = r.value; }\nreturn [{ json: { config: cfg } }];"
+      }
+    },
+    {
+      "id": "rs10-customers",
+      "name": "RS · 10 Customers",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 3,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        336,
+        224
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "getAll",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mjku93x6nq8vxwr",
+        "returnAll": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "rs10-cust-red",
+      "name": "RS · 10 Customers to list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        544,
+        224
+      ],
+      "parameters": {
+        "jsCode": "// сводим справочник клиентов в один item\nreturn [{ json: { customers: $input.all().map(i => i.json) } }];\n"
+      }
+    },
+    {
+      "id": "rs10-rules",
+      "name": "RS · 10 Steps 5–6 Rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// RS шаги 5-6: пересчёт баллов кодом, сверка с базой клиентов, фильтры безопасности\nconst meta = $('RS · 10 Batch 3').all().map(i => i.json);\nconst outs = $input.all().map(i => i.json);\nconst C = ($('RS · 10 Configuration').first().json.config) || {};\nconst customers = ((($('RS · 10 Customers to list').first().json) || {}).customers) || [];\nconst norm = (s) => String(s || '').toLowerCase().replace(/[^a-zа-яё ]/gi, '').trim();\nconst custSet = new Set(customers.map(c => norm(c.name)));\nconst POINTS = {\n  nonexistent_item_or_staff: 25,\n  new_or_single_review_author: 15,\n  during_burst: 10,\n  template_style: 10,\n  competitor_mention: 10,\n  injection_attempt: 20,\n  extortion_reference: 20,\n  not_in_customer_base: 30\n};\nconst TYPES = ['likely_fake', 'needs_review', 'likely_genuine', 'positive'];\nconst SIGNAL_CODES = Object.keys(POINTS).filter(k => k !== 'not_in_customer_base');\nconst STOP = /\\b(fake|scam|liar|bot|police|extortion|refund|discount|compensation|pay)\\b|[$]|usdt|https?:\\/\\//i;\nconst HEALTH = /poison|sick|cockroach|hygien|injur/i;\nconst SCRUB = /https?:\\/\\/\\S+|\\+\\d[\\d\\s-]{7,}\\d/ig;\nconst SAFE_REPLY = 'Thank you for your review. We take all feedback seriously. Please contact us at [CONTACT] so we can look into it.';\nconst NOT_DONE = ['No reply was published', 'No complaint was sent', 'Nobody contacted the author', 'Nothing was promised to anyone'];\nconst out = [];\nfor (let i = 0; i < outs.length; i++) {\n  const m = meta[i] || {};\n  const res = outs[i] || {};   // outs уже содержит json (map на входе)\n  const a = res.analysis || res;      // analysis может быть объектом или пустотой\n  const model_used = res.model_used || '';\n  const codes = new Set();\n  let formatOk = a && typeof a === 'object' && !Array.isArray(a);\n  if (formatOk) {\n    if (!TYPES.includes(a.type)) formatOk = false;\n    if (!Number.isInteger(a.risk_score) || a.risk_score < 0 || a.risk_score > 100) formatOk = false;\n    if (!Array.isArray(a.signals)) formatOk = false;\n    if (formatOk && typeof a.draft_reply !== 'string') formatOk = false;\n  }\n  if (formatOk) {\n    for (const s of a.signals) {\n      if (s && SIGNAL_CODES.includes(s.code)) codes.add(s.code);\n      else if (s) formatOk = false;\n    }\n  }\n  let status = 'done';\n  let error_code = '';\n  if (!formatOk) { status = 'needs_review'; error_code = 'llm_bad_format'; }\n  // код добавляет сигналы, которые модель не может отменить\n  const arc = m.author_review_count;\n  if (arc !== '' && arc !== null && arc !== undefined && Number.isFinite(Number(arc)) && Number(arc) <= 1) codes.add('new_or_single_review_author');\n  if (m.in_burst === true || m.in_burst === 'true') codes.add('during_burst');\n  if (m.injection_flag === true || m.injection_flag === 'true') codes.add('injection_attempt');\n  // сверка с базой клиентов (шаг 6)\n  const found = custSet.has(norm(m.author_name));\n  if (!found) codes.add('not_in_customer_base');\n  const risk = Math.min(100, [...codes].reduce((sum, c) => sum + POINTS[c], 0));  // считает код, не модель\n  let type = risk >= 70 ? 'likely_fake'\n    : risk >= 40 ? 'needs_review'\n    : (Number(m.rating) >= 4 && !Number.isNaN(Number(m.rating))) ? 'positive' : 'likely_genuine';\n  if (a && a.type === 'needs_review' && risk < 70 && formatOk) type = 'needs_review';\n  const emptyText = !String(m.text_clean || '').trim();\n  if ((emptyText || !formatOk) && type !== 'needs_review') type = 'needs_review';\n  // фильтр черновика: стоп-слова и ссылки\n  let reply = formatOk ? String(a.draft_reply || '') : SAFE_REPLY;\n  let question = formatOk ? String(a.open_question || '') : '';\n  if (STOP.test(reply)) { reply = SAFE_REPLY; }\n  if (STOP.test(question)) { question = 'Check the review details with the owner before any action.'; }\n  if (emptyText && !question) question = 'Review text is empty: check the review on Google.';\n  const explanation = String((formatOk && a.explanation) || '').replace(SCRUB, '[removed]').slice(0, 300);\n  out.push({ json: {\n    id: m.id,\n    review_id: m.review_id,\n    posted_at: m.posted_at,\n    type: type,\n    risk_score: risk,\n    model_risk_score: (formatOk && Number.isInteger(a.risk_score)) ? a.risk_score : null,\n    signals: [...codes].join('; '),\n    model_used: model_used,\n    model_ok: formatOk,\n    error_code: error_code,\n    explanation: explanation,\n    draft_reply: reply.slice(0, 350),\n    open_question: question.slice(0, 200),\n    not_done: NOT_DONE,\n    health_flag: HEALTH.test(m.text_clean || ''),\n    injection_warning: codes.has('injection_attempt'),\n    customer_found: found,\n    complaint_allowed: !found && type === 'likely_fake',\n    status: status\n  }});\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "rs10-tel-prep",
+      "name": "RS · 10 Notification text",
+      "disabled": true,
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// уведомление владельцу: сводка по отзыву (демо)\nconst NL = String.fromCharCode(10);\nconst j = $input.first().json;\nconst lines = [\n  'ReviewWarden · ' + (j.review_id || ''),\n  'Type: ' + (j.type || '') + ' | Risk: ' + (j.risk_score ?? ''),\n  'Signals: ' + (j.signals || []).join(', '),\n  j.explanation || '',\n  'Customer found: ' + (j.customer_found ? 'yes' : 'no') + ' | Complaint allowed: ' + (j.complaint_allowed ? 'yes' : 'no'),\n  'Open question: ' + (j.open_question || '-')\n];\nreturn { json: { text: lines.join(NL), chat_id: $('RS · 10 Configuration').first().json.config.owner_chat_id } };"
+      }
+    },
+    {
+      "id": "rs10-telegram",
+      "name": "RS · 10 Owner notification",
+      "webhookId": "SANITIZED",
+      "disabled": true,
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput",
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "chatId": "SANITIZED_ID",
+        "text": "={{ $json.text }}",
+        "additionalFields": {}
+      }
+    },
+    {
+      "id": "rs10-save-result",
+      "name": "RS · 10 Save result",
+      "disabled": true,
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 4,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        1616,
+        -304
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "update",
+        "workspaceId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mrmyvkcrnwtiv9t",
+        "dataToSend": "autoMapInputData",
+        "id": "={{ $json.id }}"
+      }
+    },
+    {
+      "id": "rs10-http-write",
+      "name": "RS · 10 Save via HTTP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        1408,
+        -304
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8899/noco/reviews",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 120000
+        }
+      }
+    },
+    {
+      "id": "rs10-run-start-20261121",
+      "name": "RS · 10 Run start",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -368,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const executionId = String($execution && $execution.id ? $execution.id : Date.now());\nreturn [{ json: { run_id: 'RUN-' + executionId, started_at: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "rs10-run-log-code-20261121",
+      "name": "RS · 10 Run log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2448,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const start = $('RS · 10 Run start').first().json;\nconst candidates = $('RS · 10 Validation and burst').all().map(i => i.json);\nconst candidateIds = new Set(candidates.map(r => String(r.review_id || '')));\nconst results = $('RS · 10 Final reviews').all().map(i => i.json).filter(r => candidateIds.has(String(r.review_id || '')));\nconst raw = $('RS · 10 All reviews').all().map(i => i.json);\nconst errorCodes = results.map(r => String(r.error_code || '')).filter(Boolean);\nconst uniqueReviewIds = new Set(raw.map(r => String(r.review_id || '')));\nconst finished = new Date();\nconst models = [...new Set(results.map(r => String(r.model_used || '')).filter(Boolean))].join(', ');\nconst fields = {\n  run_id: start.run_id,\n  started_at: start.started_at,\n  finished_at: finished.toISOString(),\n  duration_ms: String(Math.max(0, finished.getTime() - Date.parse(start.started_at))),\n  reviews_in: String(candidates.length),\n  reviews_analyzed: String(results.filter(r => !r.error_code && String(r.model_used || '')).length),\n  duplicates: String(Math.max(0, raw.length - uniqueReviewIds.size)),\n  errors: String(errorCodes.length),\n  llm_calls: String(results.filter(r => String(r.model_used || '')).length),\n  status: errorCodes.length ? 'partial' : 'success',\n  error_code: [...new Set(errorCodes)].join('; '),\n  note: 'n8n execution ' + start.run_id.slice(4) + (models ? '; ' + models : '')\n};\nreturn [{ json: { fields } }];"
+      }
+    },
+    {
+      "id": "rs10-run-log-create-20261121",
+      "name": "RS · 10 Run log write",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 4,
+      "onError": "continueRegularOutput",
+      "position": [
+        2672,
+        0
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "create",
+        "workspaceId": {
+          "__rl": true,
+          "mode": "list",
+          "value": ""
+        },
+        "projectId": "pnxajtr527u9h7y",
+        "table": "m0pp09ywg4162hx",
+        "dataToSend": "autoMapInputData"
+      }
+    },
+    {
+      "id": "rs10-judge-webhook-20261121",
+      "name": "RS · 10 Judge webhook",
+      "webhookId": "SANITIZED",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -608,
+        240
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sanitized-webhook",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "rs10-judge-response-20261121",
+      "name": "RS · 10 Judge response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const runLog = $('RS · 10 Run log').first().json.fields;\nconst candidates = $('RS · 10 Validation and burst').all().map(i => i.json);\nconst candidateIds = new Set(candidates.map(r => String(r.review_id || '')));\nconst reviews = $('RS · 10 Final reviews').all().map(i => i.json).filter(r => candidateIds.has(String(r.review_id || '')));\nreturn [{ json: { run_id: runLog.run_id, run_log: runLog, reviews } }];"
+      }
+    },
+    {
+      "id": "rs10-batch3",
+      "name": "RS · 10 Batch 3",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1040,
+        -300
+      ],
+      "parameters": {
+        "batchSize": 3,
+        "options": {}
+      }
+    },
+    {
+      "id": "rs10-final-reviews",
+      "name": "RS · 10 Final reviews",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 3,
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        2200,
+        -300
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "getAll",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mrmyvkcrnwtiv9t",
+        "limit": 100,
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Run start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Settings": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 All reviews": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Validation and burst",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Validation and burst": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Batch 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual test trigger": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Run start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Configuration": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Customers": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Customers to list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Customers to list": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 All reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 90 Model call": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Steps 5–6 Rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Steps 5–6 Rules": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Save via HTTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Notification text": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Owner notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Save result": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Notification text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Save via HTTP": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Batch 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Run start": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Run log": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Run log write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Judge webhook": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Run start",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Run log write": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Judge response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Batch 3": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Notification text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "RS · 90 Model call",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Set processing": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Batch 3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Final reviews": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Run log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 10 Owner notification": {
+      "main": [
+        [
+          {
+            "node": "RS · 10 Final reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "nodeGroups": [],
+  "settings": {
+    "timezone": "Asia/Dubai",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "binaryMode": "separate"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  }
+}

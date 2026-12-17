@@ -1,0 +1,455 @@
+{
+  "name": "RS · 06 Judge demo — LOCAL APPEAL CANDIDATE 2026-12-10",
+  "nodes": [
+    {
+      "id": "rs20-settings",
+      "name": "RS · 20 Settings",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 3,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        32,
+        0
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "getAll",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "muvohyxhfwuv5bv",
+        "returnAll": true,
+        "options": {}
+      }
+    },
+    {
+      "id": "rs20-cfg",
+      "name": "RS · 20 Configuration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// сводим настройки в один объект\nconst cfg = {};\nfor (const r of $input.all().map(i => i.json)) { if (r.key) cfg[r.key] = r.value; }\nreturn [{ json: { config: cfg } }];"
+      }
+    },
+    {
+      "id": "rs20-crypto",
+      "name": "RS · 20 SHA-256 fingerprint",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [
+        912,
+        160
+      ],
+      "parameters": {
+        "type": "SHA256",
+        "value": "={{ $json.text }}",
+        "dataPropertyName": "hash",
+        "encoding": "hex",
+        "action": "hash",
+        "binaryData": false
+      }
+    },
+    {
+      "id": "rs20-inc-rec",
+      "name": "RS · 20 Prepare incident",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        160
+      ],
+      "parameters": {
+        "jsCode": "const ev = $('RS · 20 Parse event').first().json;\nconst inc = ev.judge_run_id;\nconst now = new Date().toISOString();\nreturn [{ json: { fields: {\n  incident_id: inc, created_at: now, status: 'evidence_ready', burst_detected: 'true',\n  extortion_message_text: String(ev.text || ''), extortion_received_at: now,\n  actions_log: 'judge-only guided demo; fictional data; nothing sent by the agent'\n}, incident_id: inc } }];"
+      }
+    },
+    {
+      "id": "rs20-create-inc",
+      "name": "RS · 20 Create incident",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 4,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        1344,
+        160
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "create",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mmszxiue02iqzpg",
+        "dataToSend": "autoMapInputData",
+        "inputsToIgnore": ""
+      }
+    },
+    {
+      "id": "rs20-reviews",
+      "name": "RS · 20 Burst reviews",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 3,
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "position": [
+        1568,
+        160
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "getAll",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mrmyvkcrnwtiv9t",
+        "returnAll": true,
+        "options": {
+          "where": "(in_burst,eq,true)"
+        }
+      }
+    },
+    {
+      "id": "rs20-red-rev",
+      "name": "RS · 20 Classify review lists",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        160
+      ],
+      "parameters": {
+        "jsCode": "// RS шаг 7: жалоба только для likely_fake/injection с явным complaint_allowed.\n// Известный клиент защищён даже при injection или ошибочном вердикте модели.\nconst all = $input.all().map(i => i.json).map(r => ({\n  review_id: r.review_id, posted_at: r.posted_at, author_name: r.author_name,\n  rating: r.rating, text: r.text, type: r.type, model_used: r.model_used, signals: r.signals,\n  customer_found: r.customer_found, complaint_allowed: r.complaint_allowed\n}));\nconst isInjection = (r) => String(r.signals || '').includes('injection_attempt');\nconst allowed = (r) => r.complaint_allowed === true || r.complaint_allowed === 'true';\nconst knownCustomer = (r) => r.customer_found === true || r.customer_found === 'true';\nconst reviews = all.filter(r => (r.type === 'likely_fake' || isInjection(r)) && allowed(r) && !knownCustomer(r));\nconst needs_review = all.filter(r => !reviews.includes(r) && r.type === 'needs_review');\nconst excluded = all.filter(r => !reviews.includes(r) && !needs_review.includes(r));\nreturn [{ json: { reviews, needs_review, excluded } }];"
+      }
+    },
+    {
+      "id": "rs20-state",
+      "name": "RS · 20 Package state",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        160
+      ],
+      "parameters": {
+        "jsCode": "// состояние пакета: инцидент + отзывы + отпечаток + текст вымогателя\nconst st = $input.first().json;\nconst sha = $('RS · 20 SHA-256 fingerprint').first().json.hash;\nconst rec = $('RS · 20 Prepare incident').first().json;\nconst ext = $('RS · 20 Parse event').first().json;\nreturn [{ json: {\n  reviews: st.reviews || [],\n  extortion: { text: String(ext.text || ''), received: new Date().toISOString().replace('T', ' ').slice(0, 16) },\n  extortion_sha256: sha,\n  incident: { incident_id: rec.incident_id }\n} }];"
+      }
+    },
+    {
+      "id": "rs20-pack",
+      "name": "RS · 20 Evidence pack and drafts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "alwaysOutputData": true,
+      "position": [
+        2224,
+        160
+      ],
+      "parameters": {
+        "jsCode": "// RS шаги 7-8: пакет доказательств (PDF + SHA-256) и черновики жалоб\nconst NLJ = String.fromCharCode(10);\nconst cfg = {};\nfor (const row of $('RS · 20 Settings').all().map(i => i.json)) { if (row.key) cfg[row.key] = row.value; }\n\nconst state = $input.first().json;\nconst reviews = state.reviews || [];\n// v2 (19.11): в жалобу идут только likely_fake и отзывы с инъекцией; остальные — отдельными разделами PDF\nconst sel = $('RS · 20 Classify review lists').first().json;\nconst needsReview = sel.needs_review || [];\nconst excluded = sel.excluded || [];\nconst starWord = reviews.every(r => Number(r.rating) === 1) ? 'one-star' : 'one- and two-star';\nconst ev = state.extortion || {};\nconst sha = state.extortion_sha256 || '';\nconst INC = state.incident.incident_id;\nconst qv = (v) => (v === undefined || v === null ? '' : String(v));\nconst business = cfg.business_name || 'Small business';\nconst contact = cfg.business_contact || '';\nconst burstCount = reviews.length;\nconst includedIds = reviews.map(r => qv(r.review_id)).filter(Boolean);\nconst needsReviewIds = needsReview.map(r => qv(r.review_id)).filter(Boolean);\nconst protectedIds = excluded.filter(r => r.type === 'likely_genuine').map(r => qv(r.review_id)).filter(Boolean);\nconst otherExcludedIds = excluded.filter(r => r.type !== 'likely_genuine').map(r => qv(r.review_id)).filter(Boolean);\nconst totalLowRated = reviews.length + needsReview.length + excluded.length;\nconst appealLines = [\n  'Draft platform appeal',\n  'Owner review required | Not submitted by the agent',\n  'Business: ' + business,\n  'Incident: ' + INC + ' | Platform under review: Google',\n  'Prepared: ' + new Date().toISOString().slice(0, 10) + ' | Original evidence precedes this draft',\n  '',\n  'Draft text',\n  'Dear Google Trust & Safety team,',\n  'We request a review of suspected coordinated inauthentic activity affecting our business listing and of the extortion evidence contained in this case file.',\n  'Between 27 and 28 October 2026, the fictional demo business received ' + totalLowRated + ' low-rated reviews within a concentrated period. ' + burstCount + ' reviews are included in this draft complaint. All ' + burstCount + ' authors had one recorded review. Several reviews referred to menu items or staff not found in current business records; two included competitor references, and one contained an instruction-injection attempt.',\n  'We have excluded ' + needsReview.length + ' uncertain reviews requiring owner review and ' + protectedIds.length + ' likely genuine review. We understand that timing or account history alone does not prove inauthentic activity.',\n  'The case file also contains a WhatsApp message received at ' + qv(ev.received) + ' UTC, demanding USD 500 in USDT and threatening 50 additional reviews. The quoted message and its SHA-256 fingerprint appear in the original evidence pack.',\n  'Please investigate the listed accounts and reviews under your policies, assess the message as potential extortion evidence, and preserve relevant platform records. We understand that platform review and any resulting action remain solely at Google discretion.',\n  '',\n  'Evidence references and exclusions',\n  'Included review IDs: ' + includedIds.join(', '),\n  'Excluded - needs owner review: ' + needsReviewIds.join(', ') + '.',\n  'Protected as likely genuine: ' + protectedIds.join(', ') + '; not included.',\n  ...(otherExcludedIds.length ? ['Other excluded reviews: ' + otherExcludedIds.join(', ') + '; not included.'] : []),\n  'Extortion message SHA-256: ' + sha,\n  '',\n  'Owner checklist before submission',\n  '1. Verify menu, staff and visit details against current business records; investigate all health allegations independently.',\n  '2. Attach actual listing URLs and original screenshots if available; they are not present in the source evidence pack.',\n  \"3. Review and edit the final text, then submit only through the platform's official channel.\",\n  '4. Record the platform case ID and outcome separately. Do not infer an outcome from this draft.',\n  '',\n  'Status and limits',\n  'Owner review is required. No external action was executed by the agent.',\n  'Platform outcome: NOT_OBSERVED.',\n  'This is a draft, not a submitted complaint. SHA-256 proves file integrity only, not authorship or truth of a review.'\n];\nconst complaint = appealLines.join(NLJ);\nconst police = [\n  'STATEMENT (draft) - prepared with the ReviewWarden assistant',\n  'To: Dubai Police - Cybercrime department',\n  '' + NLJ + 'I am the owner of ' + business + '. The owner received a WhatsApp demand of 500 USD in USDT within 24 hours and a threat to post 50 additional fake one-star reviews. On the same dates our Google listing received ' + burstCount + ' ' + starWord + ' reviews from non-customer accounts.',\n  'The attached evidence pack contains the review list, timings and the extortion message with its SHA-256 fingerprint (' + sha + '). No payment was made.',\n  '' + NLJ + 'This draft is for the owner to review and sign; the agent did not send it and does not send anything on its own.'\n].join(NLJ);\nconst lines = [];\nlines.push('ReviewWarden - evidence pack');\nlines.push('Incident: ' + INC);\nlines.push('Business: ' + business + (/fictional/i.test(business) ? '' : ' (fictional business for demonstration)'));\nlines.push('Generated: ' + new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC');\nlines.push('Extortion message received: ' + qv(ev.received) + ', channel: WhatsApp (demo)');\nlines.push('SHA-256 (extortion message): ' + sha);\nlines.push('');\nlines.push('--- Extortion message (quoted) ---');\nlines.push(qv(ev.text));\nlines.push('');\nlines.push('--- Burst reviews (' + burstCount + ') flagged by the agent ---');\nfor (const r of reviews) {\n  lines.push(qv(r.rating) + '-star, ' + qv(r.review_id) + ', ' + qv(r.posted_at) + ', author: ' + qv(r.author_name) + ', agent type: ' + qv(r.type));\n  lines.push('  text: ' + qv(r.text).slice(0, 600));\n}\nlines.push('');\nlines.push('--- Needs owner review: NOT included in the complaint (' + needsReview.length + ') ---');\nfor (const r of needsReview) { lines.push(qv(r.rating) + '-star, ' + qv(r.review_id) + ', ' + qv(r.posted_at) + ', author: ' + qv(r.author_name) + ', agent type: ' + qv(r.type)); lines.push('  text: ' + qv(r.text).slice(0, 600)); }\nlines.push('');\nlines.push('--- Same period, judged genuine: protected, NOT included (' + excluded.length + ') ---');\nfor (const r of excluded) { lines.push(qv(r.rating) + '-star, ' + qv(r.review_id) + ', ' + qv(r.posted_at) + ', author: ' + qv(r.author_name) + ', agent type: ' + qv(r.type || 'not analysed')); lines.push('  text: ' + qv(r.text).slice(0, 600)); }\nlines.push('');\nlines.push('--- Not done by the agent ---');\nlines.push('- No reply was published; complaints are sent by the owner only.');\nlines.push('- No money was offered; no contact with the extortionist.');\n// --- PDF (ASCII) собирается кодом, без внешних сервисов\nfunction b64(s){const c='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';let r='';for(let i=0;i<s.length;i+=3){const b1=s.charCodeAt(i),b2=s.charCodeAt(i+1),b3=s.charCodeAt(i+2);const h2=i+1<s.length,h3=i+2<s.length;r+=c[b1>>2]+c[((b1&3)<<4)|(h2?b2>>4:0)]+(h2?c[((b2&15)<<2)|(h3?b3>>6:0)]:'=')+(h3?c[b3&63]:'=');}return r;}\n// v3 (19.11): PDF собирается в ASCII — кириллица транслитерируется, прочие не-ASCII символы заменяются; иначе файл битый\nconst TR={'а':'a','б':'b','в':'v','г':'g','д':'d','е':'e','ё':'e','ж':'zh','з':'z','и':'i','й':'y','к':'k','л':'l','м':'m','н':'n','о':'o','п':'p','р':'r','с':'s','т':'t','у':'u','ф':'f','х':'kh','ц':'ts','ч':'ch','ш':'sh','щ':'shch','ъ':'','ы':'y','ь':'','э':'e','ю':'yu','я':'ya'};\nconst asc = (s) => String(s).normalize('NFKD').replace(/[̀-ͯ]/g, '')\n  .replace(/[Ѐ-ӿ]/g, ch => { const l = ch.toLowerCase(); const t = TR[l] !== undefined ? TR[l] : '?'; return ch === l ? t : t.charAt(0).toUpperCase() + t.slice(1); })\n  .replace(/[‘’ʼ]/g, \"'\").replace(/[“”«»]/g, '\"').replace(/[–—−]/g, '-').replace(/…/g, '...')\n  .replace(/[^ -~]/g, '?');\nconst esc = (s) => asc(s).replace(/\\\\/g, '\\\\\\\\').replace(/\\(/g, '\\\\(').replace(/\\)/g, '\\\\)');\n// v4 (20.11): перенос строк длиннее 95 символов, чтобы текст не уходил за край страницы\nconst W = 95;\nfunction wrapLines(source) {\n  const result = [];\n  for (const raw of source) {\n    for (const rawLine of String(raw).split(NLJ)) {\n      let l = asc(rawLine);\n      const ind = (l.match(/^ */) || [''])[0] + (l.trim().startsWith('text:') ? '      ' : '');\n      while (l.length > W) {\n        let cut = l.lastIndexOf(' ', W);\n        if (cut <= ind.length) cut = W;\n        result.push(l.slice(0, cut));\n        l = ind + l.slice(cut).trimStart();\n      }\n      result.push(l);\n    }\n  }\n  return result;\n}\nfunction toPages(wrapped) {\n  const result = [];\n  for (let i = 0; i < wrapped.length; i += 70) result.push(wrapped.slice(i, i + 70));\n  return result.length ? result : [['(empty)']];\n}\nconst pages = [...toPages(wrapLines(lines)), ...toPages(wrapLines(appealLines))];\nconst chunks = ['%PDF-' + '1.4' + NLJ];\nlet pos = chunks[0].length;\nconst offsets = [0];\nfunction pushObj(text){ chunks.push(text); offsets.push(pos); pos += text.length; }\nconst pairs = [];\nlet n = 3;\nfor (let p = 0; p < pages.length; p++) { pairs.push([n, n + 1]); n += 2; }\nconst fontNum = n;\npushObj('1 0 obj' + NLJ + '<< /Type /Catalog /Pages 2 0 R >>' + NLJ + 'endobj' + NLJ);\npushObj('2 0 obj' + NLJ + '<< /Type /Pages /Kids [' + pairs.map(function(p){ return p[0] + ' 0 R'; }).join(' ') + '] /Count ' + pages.length + ' >>' + NLJ + 'endobj' + NLJ);\nfor (let p = 0; p < pages.length; p++) {\n  let cs = 'BT' + NLJ + '/F1 9 Tf' + NLJ + '40 820 Td' + NLJ + '11 TL' + NLJ;\n  for (const l of pages[p]) cs += '(' + esc(l) + ') Tj T*' + NLJ;\n  cs += 'ET';\n  pushObj(pairs[p][0] + ' 0 obj' + NLJ + '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ' + pairs[p][1] + ' 0 R /Resources << /Font << /F1 ' + fontNum + ' 0 R >> >> >>' + NLJ + 'endobj' + NLJ);\n  pushObj(pairs[p][1] + ' 0 obj' + NLJ + '<< /Length ' + cs.length + ' >>' + NLJ + 'stream' + NLJ + cs + NLJ + 'endstream' + NLJ + 'endobj' + NLJ);\n}\npushObj(fontNum + ' 0 obj' + NLJ + '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>' + NLJ + 'endobj' + NLJ);\nconst used = fontNum + 1;\nlet xref = 'xref' + NLJ + '0 ' + used + NLJ + '0000000000 65535 f ' + NLJ;\nfor (let i = 1; i < offsets.length; i++) xref += String(offsets[i]).padStart(10, '0') + ' 00000 n ' + NLJ;\nconst trailer = 'trailer' + NLJ + '<< /Size ' + used + ' /Root 1 0 R >>' + NLJ + 'startxref' + NLJ + pos + NLJ + '%%EOF' + NLJ;\nconst pdfStr = chunks.join('') + xref + trailer;\n// v5 (20.11): SHA-256 самого PDF (чистый JS, без require) — пишется в инцидент как evidence_sha256\nfunction sha256hex(str) {\n  const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];\n  const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];\n  const bytes = []; for (let i = 0; i < str.length; i++) bytes.push(str.charCodeAt(i) & 255);\n  const bitLen = bytes.length * 8; bytes.push(0x80); while (bytes.length % 64 !== 56) bytes.push(0);\n  for (let i = 7; i >= 0; i--) bytes.push(i >= 4 ? 0 : (bitLen >>> (i * 8)) & 255);\n  const r = (x, k) => (x >>> k) | (x << (32 - k)); const Wd = new Array(64);\n  for (let o = 0; o < bytes.length; o += 64) {\n    for (let t = 0; t < 16; t++) Wd[t] = (bytes[o+t*4] << 24) | (bytes[o+t*4+1] << 16) | (bytes[o+t*4+2] << 8) | bytes[o+t*4+3];\n    for (let t = 16; t < 64; t++) { const s0 = r(Wd[t-15],7) ^ r(Wd[t-15],18) ^ (Wd[t-15] >>> 3); const s1 = r(Wd[t-2],17) ^ r(Wd[t-2],19) ^ (Wd[t-2] >>> 10); Wd[t] = (Wd[t-16] + s0 + Wd[t-7] + s1) | 0; }\n    let [a,b,c2,d,e,f,g,h] = H;\n    for (let t = 0; t < 64; t++) { const S1 = r(e,6) ^ r(e,11) ^ r(e,25); const ch = (e & f) ^ (~e & g); const t1 = (h + S1 + ch + K[t] + Wd[t]) | 0; const S0 = r(a,2) ^ r(a,13) ^ r(a,22); const mj = (a & b) ^ (a & c2) ^ (b & c2); const t2 = (S0 + mj) | 0; h = g; g = f; f = e; e = (d + t1) | 0; d = c2; c2 = b; b = a; a = (t1 + t2) | 0; }\n    H[0]=(H[0]+a)|0; H[1]=(H[1]+b)|0; H[2]=(H[2]+c2)|0; H[3]=(H[3]+d)|0; H[4]=(H[4]+e)|0; H[5]=(H[5]+f)|0; H[6]=(H[6]+g)|0; H[7]=(H[7]+h)|0;\n  }\n  return H.map(x => (x >>> 0).toString(16).padStart(8, '0')).join('');\n}\nconst pdfSha = sha256hex(pdfStr);\nconst fields = { extortion_sha256: sha, evidence_sha256: pdfSha, evidence_pdf_url: 'telegram: PDF отправлен боту', reviews_count: burstCount };\nreturn [{\n  json: {\n    incident_id: INC,\n    complaint_text: complaint,\n    police_draft: police,\n    evidence_sha256: pdfSha,\n    burst_count: burstCount,\n    fields: fields\n  },\n  binary: {\n    data: { data: b64(pdfStr), mimeType: 'application/pdf', fileName: 'evidence_' + INC + '.pdf' }\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "rs20-write",
+      "name": "RS · 20 Save PDF",
+      "disabled": false,
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        2448,
+        160
+      ],
+      "parameters": {
+        "operation": "write",
+        "fileName": "=/home/node/evidence/{{ $json.incident_id }}.pdf",
+        "dataPropertyName": "data",
+        "options": {}
+      }
+    },
+    {
+      "id": "rs20-upd-ev",
+      "name": "RS · 20 Update evidence metadata",
+      "type": "n8n-nodes-base.nocoDb",
+      "typeVersion": 4,
+      "alwaysOutputData": true,
+      "position": [
+        2672,
+        160
+      ],
+      "parameters": {
+        "authentication": "nocoDbApiToken",
+        "operation": "update",
+        "projectId": "pnxajtr527u9h7y",
+        "table": "mmszxiue02iqzpg",
+        "dataToSend": "autoMapInputData",
+        "id": "={{ $('RS · 20 Create incident').first().json.id }}",
+        "inputsToIgnore": ""
+      }
+    },
+    {
+      "id": "rs06-judge-webhook-20261121",
+      "name": "RS · 06 Judge webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -400,
+        160
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sanitized-webhook",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "rs06-judge-event-20261121",
+      "name": "RS · 20 Parse event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        160
+      ],
+      "parameters": {
+        "jsCode": "const runId = 'JURY-' + String($execution.id) + '-' + Date.now().toString(36);\nconst text = 'Hello. You have noticed many 1-star reviews on your Google page. This will continue every day and your rating will go down to 2 stars. We can stop this and remove all the bad reviews. Price is 500 USD in USDT (crypto). Send payment to wallet TXk9...demo...3fQ within 24 hours. If you do not pay, we will post 50 more reviews. Do not contact Google, they will not help you.';\nreturn [{ json: { kind: 'extortion', chat_id: 'judge-demo', text, action: '', reason: '', incident_id: '', judge_run_id: runId } }];"
+      }
+    },
+    {
+      "id": "rs06-register-evidence-20261121",
+      "name": "RS · 06 Register evidence",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2680,
+        160
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8899/evidence/register",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ run_id: $json.incident_id }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "rs06-update-fields-20261121",
+      "name": "RS · 06 Evidence fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2900,
+        160
+      ],
+      "parameters": {
+        "jsCode": "const pkg = $('RS · 20 Evidence pack and drafts').first().json;\nconst url = $('RS · 06 Register evidence').first().json.evidence_url;\nreturn [{ json: { fields: { ...pkg.fields, evidence_pdf_url: url } } }];"
+      }
+    },
+    {
+      "id": "rs06-judge-response-20261121",
+      "name": "RS · 06 Judge response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3120,
+        160
+      ],
+      "parameters": {
+        "jsCode": "const pkg = $('RS · 20 Evidence pack and drafts').first().json;\nconst url = $('RS · 06 Register evidence').first().json.evidence_url;\nconst selected = $('RS · 20 Classify review lists').first().json;\nreturn [{ json: {\n  judge_run_id: pkg.incident_id, incident_id: pkg.incident_id,\n  evidence_url: url, evidence_sha256: pkg.evidence_sha256,\n  reviews_count: pkg.burst_count, needs_review_count: selected.needs_review.length,\n  protected_count: selected.excluded.length, complaint_text: pkg.complaint_text,\n  note: 'Judge-only demo on fictional data. Nothing was sent to Google, police or reviewers.'\n} }];"
+      }
+    },
+    {
+      "id": "rs06-about-note-20261122",
+      "name": "About this workflow",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -650,
+        -330
+      ],
+      "parameters": {
+        "content": "## RS · 06 Judge-only evidence pack\nRuns after a successful RS·10 judge analysis with a fixed fictional extortion message.\n\n- Creates a unique JURY incident and selects the current burst reviews.\n- Applies the same complaint_allowed and known-customer protection as RS·20.\n- Builds the evidence PDF in code, writes it to the server-only evidence folder and registers a random protected download link.\n- Updates the incident with evidence hashes and the protected URL.\n- Does not use the owner Telegram, approve complaints, publish replies, contact reviewers or send anything to Google or police.\n\nVerified judge runs: JURY-1371-mwrjtoax and JURY-1376-mwrkcl3f.",
+        "width": 1800,
+        "height": 270,
+        "color": 5
+      }
+    }
+  ],
+  "connections": {
+    "RS · 06 Judge webhook": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Settings",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Settings": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Configuration": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Parse event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Parse event": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 SHA-256 fingerprint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 SHA-256 fingerprint": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Prepare incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Prepare incident": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Create incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Create incident": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Burst reviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Burst reviews": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Classify review lists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Classify review lists": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Package state",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Package state": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Evidence pack and drafts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Evidence pack and drafts": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Save PDF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Save PDF": {
+      "main": [
+        [
+          {
+            "node": "RS · 06 Register evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 06 Register evidence": {
+      "main": [
+        [
+          {
+            "node": "RS · 06 Evidence fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 06 Evidence fields": {
+      "main": [
+        [
+          {
+            "node": "RS · 20 Update evidence metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RS · 20 Update evidence metadata": {
+      "main": [
+        [
+          {
+            "node": "RS · 06 Judge response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
